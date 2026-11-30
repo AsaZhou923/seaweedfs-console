@@ -19,6 +19,10 @@ from typing import Any, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.integration_config import load_bound_secret, validate_bound_endpoint
+from scripts.lib.integration_cleanup import cleanup_created_buckets
 
 from fastapi.testclient import TestClient
 
@@ -29,9 +33,9 @@ from console.main import create_app
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run real S3 object version delete integration smoke.")
-    parser.add_argument("--admin-url", default="http://10.34.158.137:23646")
-    parser.add_argument("--s3-endpoint", default="http://10.34.158.137:8333")
-    parser.add_argument("--secrets-file", default=str(ROOT / "output" / "server-secrets.json"))
+    parser.add_argument("--admin-url", required=True)
+    parser.add_argument("--s3-endpoint", required=True)
+    parser.add_argument("--secrets-file", required=True)
     parser.add_argument("--admin-secret-ref", default="server-admin")
     parser.add_argument("--s3-secret-ref", default="server-test")
     parser.add_argument("--bucket-prefix", default="swc-management-versiondelete")
@@ -39,12 +43,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_secret(path: Path, ref: str) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    registry = raw.get("secrets", raw) if isinstance(raw, dict) else {}
-    if ref not in registry or not isinstance(registry[ref], dict):
-        raise AssertionError(f"secret_ref {ref!r} is missing from registry")
-    return dict(registry[ref])
+def load_secret(path: Path, ref: str, endpoint: str, *, kind: str = "s3") -> dict[str, Any]:
+    return load_bound_secret(path, ref, endpoint, kind=kind)
 
 
 def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
@@ -60,6 +60,7 @@ def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
 
 
 def s3_client(endpoint: str, secret: dict[str, Any]):
+    validate_bound_endpoint(endpoint, secret)
     import boto3
     from botocore.config import Config
 
@@ -199,8 +200,8 @@ def run(argv: Sequence[str]) -> int:
     key = "raw/versioned-object.txt"
     lock_key = "raw/legal-hold-object.txt"
     secrets_file = Path(args.secrets_file).resolve()
-    admin_secret = load_secret(secrets_file, args.admin_secret_ref)
-    s3_secret = load_secret(secrets_file, args.s3_secret_ref)
+    admin_secret = load_secret(secrets_file, args.admin_secret_ref, args.admin_url, kind="admin")
+    s3_secret = load_secret(secrets_file, args.s3_secret_ref, args.s3_endpoint)
     secret_values = raw_secret_values(admin_secret, s3_secret)
     s3 = s3_client(args.s3_endpoint, s3_secret)
     tmp_dir = Path(tempfile.mkdtemp(prefix="swc-version-delete-"))
@@ -216,8 +217,11 @@ def run(argv: Sequence[str]) -> int:
         "cleanup": {},
     }
     legal_hold_versions: list[tuple[str, str]] = []
+    bucket_created = False
+    lock_bucket_created = False
     try:
         s3.create_bucket(Bucket=bucket)
+        bucket_created = True
         s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
         first = s3.put_object(Bucket=bucket, Key=key, Body=b"old-version")
         second = s3.put_object(Bucket=bucket, Key=key, Body=b"current-version")
@@ -352,6 +356,7 @@ def run(argv: Sequence[str]) -> int:
         evidence["steps"].append({"step": "nonexistent_null_version_rejected", "code": null_version["error"]["code"]})
 
         s3.create_bucket(Bucket=lock_bucket, ObjectLockEnabledForBucket=True)
+        lock_bucket_created = True
         s3.put_bucket_versioning(Bucket=lock_bucket, VersioningConfiguration={"Status": "Enabled"})
         locked_put = s3.put_object(Bucket=lock_bucket, Key=lock_key, Body=b"locked-version")
         locked_version = locked_put["VersionId"]
@@ -403,12 +408,13 @@ def run(argv: Sequence[str]) -> int:
         print(f"evidence={evidence_path}")
         return 1
     finally:
-        try:
-            evidence["cleanup"]["bucket_head_after_delete"] = cleanup_bucket(s3, bucket)
-            evidence["cleanup"]["lock_bucket_head_after_delete"] = cleanup_bucket(s3, lock_bucket, legal_hold_versions)
-            evidence_path.write_text(json.dumps(safe_json(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception as cleanup_exc:
-            print(f"WARN cleanup failed for owned buckets {bucket}/{lock_bucket}: {type(cleanup_exc).__name__}: {cleanup_exc}")
+        cleanup_created_buckets(
+            ((bucket_created, bucket, "bucket_head_after_delete"),
+             (lock_bucket_created, lock_bucket, "lock_bucket_head_after_delete")),
+            lambda target: cleanup_bucket(s3, target, legal_hold_versions if target == lock_bucket else ()),
+            evidence["cleanup"],
+        )
+        evidence_path.write_text(json.dumps(safe_json(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
         if not args.keep_tmp:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

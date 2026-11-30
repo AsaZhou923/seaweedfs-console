@@ -24,7 +24,7 @@ R02 复查遗漏已补充修复：完整正文/回执 pending、异常与不完�
 
 验收边界：
 
-- 目标服务：`10.34.158.137:8333` 上现有 `optiplex-seaweedfs` 容器，SeaweedFS 4.48。
+- 目标服务：实验室已有的 `optiplex-seaweedfs` 容器，SeaweedFS 4.48。此记录和下方历史命令中的私有端点地址已隐去。
 - SSH：使用既有 Windows 侧 OptiPlex key；账号和key路径不写入文档。
 - bucket：只允许随机专用 `swc-integration-*` 测试 bucket。
 - 禁止：生产对象、生产 bucket 配置、生产生命周期/删除/迁移。
@@ -52,7 +52,7 @@ R02 复查遗漏已补充修复：完整正文/回执 pending、异常与不完�
 命令：
 
 ```powershell
-rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint http://10.34.158.137:8333 --secrets-file output/server-secrets.json --writable-scope --cleanup
+rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint "<redacted S3 endpoint>" --secrets-file output/server-secrets.json --writable-scope --cleanup
 ```
 
 结果：
@@ -257,7 +257,7 @@ rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint http:
 - 后端全量测试：`.\.venv\Scripts\python -m pytest backend/tests -q` → 98 passed。
 - 前端构建：`npm run build --prefix frontend` → 通过，产物 `index-ChXljViH.css` / `index-DGqrFlgm.js`。
 - 真实 OptiPlex SeaweedFS 4.48 smoke：
-  - 命令：`.\.venv\Scripts\python scripts/integration_smoke.py --endpoint http://10.34.158.137:8333 --secrets-file output/server-secrets.json --secret-ref server-test --bucket-prefix swc-integration --writable-scope --cleanup`
+  - 命令：`.\.venv\Scripts\python scripts/integration_smoke.py --endpoint "<redacted S3 endpoint>" --secrets-file output/server-secrets.json --secret-ref server-test --bucket-prefix swc-integration --writable-scope --cleanup`
   - 输出：`BASIC_PASS bucket=swc-integration-cbfa93c432 objects=7 duplicate_groups=2`
   - 输出：`ENHANCED_PASS derived=variant_7ecbbc901378e5f8987b4f261460b7ba multipart=upload_ebd83ac9b4fa4018b6fdfe43f5969ee7 snapshot=capacity_dd194c706f304386beed571dc7de565e`
   - 输出：`PASS bucket=swc-integration-cbfa93c432`
@@ -696,3 +696,8 @@ W01 继续为 WATCH：当前 foundation 只有 schema_migrations(version, applie
 - **#38.** Tests cover independent persistent cursor and CSRF keys, simultaneous startup, bounded login admission and cookie expiry. Controlled-clock cases verify idle renewal, absolute expiry, revocation and coalesced writes.
 - **#40.** The 33-object scan fixture returns at most 16 keys per response. With the default request size, the scan completes in three list calls and persists each page once. Checkpoint tests cover pause, cancellation, retry boundaries and recovery of older jobs.
 - Sixty preview reads against the synthetic S3 adapter construct one client and still perform 60 revision HEADs. Five read-only Admin projections perform one login handshake. A 200-row job poll authenticates once and opens at most two SQLite connections. These checks count operations on controlled fixtures.
+
+## 2026-11-30 · Worker entry point and portable integration configuration
+
+- **#44.** Both the module and script worker entry points process a queued fixture job. The frontend lockfile retains the original dependency versions and integrity hashes. The build separates React from application code and leaves the TypeScript build cache outside Git.
+- Integration scripts now use explicit test endpoints and credential bindings. Synthetic tests cover missing configuration, mismatched endpoints, private fixture records, read-only seeding and host-bound cleanup. Verification used local processes, mock transports and temporary registries.

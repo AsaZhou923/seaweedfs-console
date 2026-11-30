@@ -21,6 +21,9 @@ from typing import Any, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.integration_config import load_bound_secret, validate_bound_endpoint, validate_native_endpoint
 
 from fastapi.testclient import TestClient
 
@@ -31,10 +34,10 @@ from console.main import create_app
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run real S3 Tables catalog integration smoke.")
-    parser.add_argument("--admin-url", default="http://10.34.158.137:23646")
-    parser.add_argument("--s3-endpoint", default="http://10.34.158.137:8333")
+    parser.add_argument("--admin-url", required=True)
+    parser.add_argument("--s3-endpoint", required=True)
     parser.add_argument("--filer-url", default="")
-    parser.add_argument("--secrets-file", default=str(ROOT / "output" / "server-secrets.json"))
+    parser.add_argument("--secrets-file", required=True)
     parser.add_argument("--admin-secret-ref", default="server-admin")
     parser.add_argument("--s3-secret-ref", default="server-test")
     parser.add_argument("--bucket-prefix", default="swc-management-tablecatalog")
@@ -42,12 +45,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_secret(path: Path, ref: str) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    registry = raw.get("secrets", raw) if isinstance(raw, dict) else {}
-    if ref not in registry or not isinstance(registry[ref], dict):
-        raise AssertionError(f"secret_ref {ref!r} is missing from registry")
-    return dict(registry[ref])
+def load_secret(path: Path, ref: str, endpoint: str, *, kind: str = "s3") -> dict[str, Any]:
+    return load_bound_secret(path, ref, endpoint, kind=kind)
 
 
 def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
@@ -63,6 +62,7 @@ def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
 
 
 def s3_client(endpoint: str, secret: dict[str, Any]):
+    validate_bound_endpoint(endpoint, secret)
     import boto3
     from botocore.config import Config
 
@@ -260,7 +260,8 @@ def cleanup_bucket_objects(s3, bucket: str) -> list[str]:
     return deleted_keys
 
 
-def put_filer_object(filer_url: str, bucket: str, key: str, body: bytes, content_type: str) -> None:
+def put_filer_object(filer_url: str, bucket: str, key: str, body: bytes, content_type: str, *, admin_secret: dict[str, Any]) -> None:
+    validate_native_endpoint(filer_url, admin_secret, "filer")
     from urllib.parse import quote
     from urllib.request import Request, urlopen
 
@@ -279,6 +280,7 @@ def result_response(operation: dict[str, Any]) -> dict[str, Any]:
 
 
 def s3tables_target(endpoint: str, secret: dict[str, Any], operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    validate_bound_endpoint(endpoint, secret)
     import httpx
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
@@ -287,11 +289,8 @@ def s3tables_target(endpoint: str, secret: dict[str, Any], operation: str, paylo
     body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     url = endpoint.rstrip("/") + "/"
     headers = {"Accept": "application/json", "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": f"S3Tables.{operation}"}
-    credentials = Credentials(
-        str(secret["access_key_id"]),
-        str(secret["secret_access_key"]),
-        str(secret.get("session_token") or "") or None,
-    )
+    kwargs = s3_secret_kwargs(secret)
+    credentials = Credentials(kwargs["aws_access_key_id"], kwargs["aws_secret_access_key"], kwargs.get("aws_session_token"))
     request = AWSRequest(method="POST", url=url, data=body, headers=headers)
     SigV4Auth(credentials, "s3tables", "us-east-1").add_auth(request)
     with httpx.Client(trust_env=False, timeout=8.0) as client:
@@ -304,6 +303,7 @@ def s3tables_target(endpoint: str, secret: dict[str, Any], operation: str, paylo
 
 
 def s3tables_rest(endpoint: str, secret: dict[str, Any], operation: str, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    validate_bound_endpoint(endpoint, secret)
     import httpx
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
@@ -314,11 +314,8 @@ def s3tables_rest(endpoint: str, secret: dict[str, Any], operation: str, method:
     headers = {"Accept": "application/json"}
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    credentials = Credentials(
-        str(secret["access_key_id"]),
-        str(secret["secret_access_key"]),
-        str(secret.get("session_token") or "") or None,
-    )
+    kwargs = s3_secret_kwargs(secret)
+    credentials = Credentials(kwargs["aws_access_key_id"], kwargs["aws_secret_access_key"], kwargs.get("aws_session_token"))
     request = AWSRequest(method=method, url=url, data=body, headers=headers)
     SigV4Auth(credentials, "s3tables", "us-east-1").add_auth(request)
     with httpx.Client(trust_env=False, timeout=8.0) as client:
@@ -340,8 +337,10 @@ def run(argv: Sequence[str]) -> int:
     table_root = f"{namespace}/{table_name}"
     metadata_location = f"s3://{bucket}/{table_root}/metadata/v1.metadata.json"
     secrets_file = Path(args.secrets_file).resolve()
-    admin_secret = load_secret(secrets_file, args.admin_secret_ref)
-    s3_secret = load_secret(secrets_file, args.s3_secret_ref)
+    admin_secret = load_secret(secrets_file, args.admin_secret_ref, args.admin_url, kind="admin")
+    s3_secret = load_secret(secrets_file, args.s3_secret_ref, args.s3_endpoint)
+    if args.filer_url:
+        validate_native_endpoint(args.filer_url, admin_secret, "filer")
     secret_values = raw_secret_values(admin_secret, s3_secret)
     s3 = s3_client(args.s3_endpoint, s3_secret)
     tmp_dir = Path(tempfile.mkdtemp(prefix="swc-table-catalog-"))
@@ -470,7 +469,7 @@ def run(argv: Sequence[str]) -> int:
                 if not args.filer_url:
                     raise
                 upload_method = "filer_http_put_after_s3_failure"
-                put_filer_object(args.filer_url, bucket, key, body, content_type)
+                put_filer_object(args.filer_url, bucket, key, body, content_type, admin_secret=admin_secret)
         s3_readback = []
         for key, (body, _content_type) in fixtures.items():
             head = s3.head_object(Bucket=bucket, Key=key)

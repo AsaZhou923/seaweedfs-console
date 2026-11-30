@@ -1141,7 +1141,7 @@ function ServicesPage({ request, managementId, connection, scopes = [], scopeId 
 }
 
 function ConnectionSetup({ request, s3Connections, refreshConnections }: { request: Requester; s3Connections: S3ConnectionOption[]; refreshConnections: () => Promise<void> }) {
-  const [form, setForm] = useState({ name: "OptiPlex Admin", admin_url: "http://127.0.0.1:23646", admin_secret_ref: "server-admin", s3_connection_id: "", master: "", filer: "", volume: "", iceberg: "", lance: "", s3: "", mq: "" });
+  const [form, setForm] = useState({ name: "SeaweedFS Admin", admin_url: "", admin_secret_ref: "example-admin", s3_connection_id: "", master: "", filer: "", volume: "", iceberg: "", lance: "", s3: "", mq: "" });
   const [notice, setNotice] = useState<Notice>({ error: "", result: null });
   async function submit(event: FormEvent) {
     event.preventDefault();

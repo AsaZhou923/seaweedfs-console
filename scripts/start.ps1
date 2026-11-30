@@ -11,7 +11,7 @@ if ($Install) {
     if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
     Push-Location (Join-Path $taskRoot 'frontend')
     try {
-        npm ci
+        npm ci --include=dev
         if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
         npm run build
         if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }

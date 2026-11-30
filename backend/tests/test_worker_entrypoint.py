@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from console import core, db, enhancements, jobs
 from console.config import Settings
 
@@ -91,7 +93,9 @@ def _seed_missing_object_variant_job(settings: Settings) -> str:
     return job["id"]
 
 
-def test_module_entrypoint_uses_registered_non_core_job_handlers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("entrypoint", [["-m", "console.jobs"], [str(BACKEND / "run_worker.py")]],
+                         ids=["module", "script"])
+def test_worker_entrypoint_uses_registered_non_core_job_handlers(tmp_path: Path, entrypoint: list[str]) -> None:
     settings = _settings(tmp_path)
     job_id = _seed_missing_object_variant_job(settings)
     env = os.environ.copy()
@@ -108,7 +112,7 @@ def test_module_entrypoint_uses_registered_non_core_job_handlers(tmp_path: Path)
         }
     )
     process = subprocess.Popen(
-        [sys.executable, "-m", "console.jobs"],
+        [sys.executable, *entrypoint],
         cwd=str(ROOT),
         env=env,
         stdout=subprocess.PIPE,

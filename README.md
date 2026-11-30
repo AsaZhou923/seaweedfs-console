@@ -133,6 +133,8 @@ Built with **React, TypeScript, Vite, FastAPI, boto3, Pillow, and SQLite**. Opti
 
 Dependency versions are recorded in [backend/requirements-lock.txt](backend/requirements-lock.txt) and [frontend/package-lock.json](frontend/package-lock.json).
 
+Use `npm ci --include=dev --prefix frontend` on a build machine. TypeScript and Vite are development dependencies. The API serves the resulting `frontend/dist` assets. To run the standalone worker, use `python -m console.jobs` from `backend/`, or `python backend/run_worker.py` from the project root with the same environment.
+
 After the first installation, you can run the frontend development server against the API on port `8000`:
 
 ```powershell
@@ -158,6 +160,14 @@ node scripts/verify_frontend_review_regressions.cjs
 The frontend regression script requires a built `frontend/dist` and Chrome or Edge. It uses a fully mocked local service. Live integration scripts have real side effects; read them and confirm their target scope before running them.
 
 [GitHub Actions CI](https://github.com/AsaZhou923/seaweedfs-console/actions/workflows/ci.yml) runs on pushes to `main`, pull requests, and manual dispatch. Ubuntu 24.04 and Windows 2025 run the backend suite, dependency checks, packaging checks, frontend build, bilingual/SSR checks, and mocked Chrome regressions. Windows additionally verifies the PowerShell startup/shutdown scripts. Python 3.12 and Node.js 24 use the committed dependency files; failed Python checks retain JUnit reports for seven days. CI does not access a real SeaweedFS deployment or require server credentials; live integration remains a separate opt-in check.
+
+### Configure an integration environment
+
+Supply the registry and the endpoints approved for the test instance. Management integration scripts take `--secrets-file`, `--admin-url` and `--s3-endpoint`. The read-only management smoke also takes `--sample-bucket` and an optional `--sample-prefix` for an existing fixture. The standalone S3 smoke uses `--endpoint`. Run a script with `--help` to see its options.
+
+Use your existing backend registry, or convert an approved local credential export with `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>`. The converter also accepts `--source -` for standard input. Specify `--identity` for a multi-identity export and `--admin-url` to include exported Admin credentials. The generated references are `server-test` for S3 and `server-admin` for Admin. Native endpoint approvals are optional. The default output is `output/server-secrets.json`. Use `--force` to replace an existing output registry. Keep the export and registry private.
+
+`ui_fixture.py` takes a fresh `--data-dir`, `--secrets-file` and `--s3-secret-ref`; it creates a sample bucket and a private fixture record. Pass that record to `seed_management_preview.py --fixture-file <record> --admin-secret-ref <ref>` to add the read-only connection. For a standalone S3 Tables test instance, `s3tables_test_instance.py start` requires `--ssh-host`. Status and cleanup use the host in the saved instance record.
 
 ### Live browser tests with the local e2e checkout
 
@@ -185,6 +195,8 @@ Build the frontend before creating a source-and-static bundle. Choose a fresh de
 ```
 
 Package verification checks the archive, manifest, required files, relative documentation links, and credential values from the supplied and discovered registries. A build alone does not prove that credential bytes are absent.
+
+If you used a UI fixture, pass its private record as an additional `--registry` to scan for the generated Console password. For example, add `--registry output/my-ui-run/ui-fixture.json` for a fixture created with `--data-dir output/my-ui-run`.
 
 ## Backup and recovery
 
