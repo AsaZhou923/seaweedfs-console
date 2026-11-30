@@ -103,7 +103,7 @@ def main(argv=None):
         parser.error("Write the private registry outside packaged source directories.")
     try:
         if args.source == "-":
-            source = json.loads(sys.stdin.read().removeprefix("\ufeff"))
+            source = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         else:
             path = Path(args.source)
             if path.resolve() == args.output.resolve():
