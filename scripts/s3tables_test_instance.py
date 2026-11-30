@@ -31,7 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "output"
 PREFIX = "swc-test-catalog-"
 IMAGE = "chrislusf/seaweedfs:4.48"
-REMOTE_HOST = "10.34.158.137"
 REMOTE_PORTS = {
     "admin": 23646,
     "s3": 8333,
@@ -48,7 +47,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
 
     start = sub.add_parser("start", help="create a random isolated container and local SSH forwards")
-    start.add_argument("--ssh-host", default=REMOTE_HOST)
+    start.add_argument("--ssh-host", required=True, help="explicit SSH host or configured SSH alias for this test instance")
     start.add_argument("--image", default=IMAGE)
     start.add_argument("--output-dir", type=Path, default=OUTPUT)
     start.add_argument("--memory", default="768m")
@@ -83,18 +82,18 @@ def choose_local_port() -> int:
 def validate_owned_state(state: dict[str, Any]) -> tuple[str, str, str]:
     name = str(state.get("name") or "")
     remote_dir = str(state.get("dir") or "")
-    ssh_host = str(state.get("ssh_host") or REMOTE_HOST)
+    ssh_host = state.get("ssh_host")
     expected_dir = f"/tmp/{name}-data"
     if not OWNED_NAME_RE.fullmatch(name):
         raise SystemExit(f"refusing to operate on non-owned container name: {name!r}")
     if remote_dir != expected_dir:
         raise SystemExit(f"refusing to remove unexpected data directory: {remote_dir!r}")
-    validate_ssh_host(ssh_host)
+    ssh_host = validate_ssh_host(ssh_host)
     return name, remote_dir, ssh_host
 
 
 def validate_ssh_host(value: str) -> str:
-    if not value or value.startswith("-") or not SAFE_SSH_HOST_RE.fullmatch(value):
+    if not isinstance(value, str) or not value or value.startswith("-") or not SAFE_SSH_HOST_RE.fullmatch(value):
         raise SystemExit(f"invalid ssh host: {value!r}")
     return value
 
@@ -252,11 +251,11 @@ printf '{{"name":"%s","dir":"%s","remote_admin":%s,"remote_s3":%s,"remote_filer"
 
 
 def start(argv: argparse.Namespace) -> int:
-    OUTPUT.mkdir(exist_ok=True)
-    ssh_host = validate_ssh_host(str(argv.ssh_host))
+    ssh_host = validate_ssh_host(argv.ssh_host)
     image = validate_shell_token(str(argv.image), r"[A-Za-z0-9._:/@-]+", "image")
     memory = validate_shell_token(str(argv.memory), r"[0-9]+[kKmMgG]?", "memory")
     cpus = validate_shell_token(str(argv.cpus), r"[0-9]+(?:\.[0-9]+)?", "cpus")
+    argv.output_dir.mkdir(parents=True, exist_ok=True)
     suffix = secrets.token_hex(4)
     name = f"{PREFIX}{suffix}"
     access_key = "swc" + secrets.token_hex(10)

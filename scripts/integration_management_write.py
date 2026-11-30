@@ -20,6 +20,10 @@ from typing import Any, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.integration_config import load_bound_secret, validate_bound_endpoint
+from scripts.lib.integration_cleanup import cleanup_created_buckets
 
 from fastapi.testclient import TestClient
 
@@ -29,9 +33,9 @@ from console.main import create_app
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run isolated SeaweedFS management write smoke test.")
-    parser.add_argument("--admin-url", default="http://10.34.158.137:23646")
-    parser.add_argument("--s3-endpoint", default="http://10.34.158.137:8333")
-    parser.add_argument("--secrets-file", default=str(ROOT / "output" / "server-secrets.json"))
+    parser.add_argument("--admin-url", required=True)
+    parser.add_argument("--s3-endpoint", required=True)
+    parser.add_argument("--secrets-file", required=True)
     parser.add_argument("--admin-secret-ref", default="server-admin")
     parser.add_argument("--s3-secret-ref", default="server-test")
     parser.add_argument("--bucket-prefix", default="swc-management")
@@ -39,12 +43,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_secret(path: Path, ref: str) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    registry = raw.get("secrets", raw) if isinstance(raw, dict) else {}
-    if ref not in registry or not isinstance(registry[ref], dict):
-        raise AssertionError(f"secret_ref {ref!r} is missing from registry")
-    return dict(registry[ref])
+def load_secret(path: Path, ref: str, endpoint: str, *, kind: str = "s3") -> dict[str, Any]:
+    return load_bound_secret(path, ref, endpoint, kind=kind)
 
 
 def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
@@ -60,6 +60,7 @@ def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
 
 
 def s3_client(endpoint: str, secret: dict[str, Any]):
+    validate_bound_endpoint(endpoint, secret)
     import boto3
     from botocore.config import Config
 
@@ -200,8 +201,8 @@ def assert_advanced_bucket_sdk_state(s3, bucket: str) -> dict[str, Any]:
 def run(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     secrets_file = Path(args.secrets_file).resolve()
-    admin_secret = load_secret(secrets_file, args.admin_secret_ref)
-    s3_secret = load_secret(secrets_file, args.s3_secret_ref)
+    admin_secret = load_secret(secrets_file, args.admin_secret_ref, args.admin_url, kind="admin")
+    s3_secret = load_secret(secrets_file, args.s3_secret_ref, args.s3_endpoint)
     secret_values = raw_secret_values(admin_secret, s3_secret)
     bucket = f"{args.bucket_prefix}-{secrets.token_hex(5)}".lower()
     advanced_bucket = f"{args.bucket_prefix}-{secrets.token_hex(5)}".lower()
@@ -219,6 +220,8 @@ def run(argv: Sequence[str]) -> int:
     }
     s3 = s3_client(args.s3_endpoint, s3_secret)
     management_id: str | None = None
+    bucket_created = False
+    advanced_bucket_created = False
     try:
         settings = Settings(
             data_dir=tmp_dir,
@@ -294,6 +297,7 @@ def run(argv: Sequence[str]) -> int:
             ),
             "create bucket",
         )
+        bucket_created = True
         evidence["steps"].append({"step": "create_bucket", "operation_id": created_bucket["operation_id"], "status": created_bucket["status"]})
 
         listed = assert_ok(client.get(f"/api/v1/management/{management_id}/buckets"), "list buckets")
@@ -422,6 +426,7 @@ def run(argv: Sequence[str]) -> int:
             ),
             "create advanced empty bucket",
         )
+        advanced_bucket_created = True
         advanced_sdk = assert_advanced_bucket_sdk_state(s3, advanced_bucket)
         advanced_detail = assert_ok(client.get(f"/api/v1/management/{management_id}/buckets/{advanced_bucket}"), "advanced bucket detail")
         if advanced_detail.get("bucket", {}).get("name") != advanced_bucket:
@@ -460,15 +465,18 @@ def run(argv: Sequence[str]) -> int:
         print(f"evidence={evidence_path}")
         return 1
     finally:
-        try:
-            delete_owned_bucket_contents(s3, bucket)
-            if bucket_head_state(s3, bucket) == "exists":
-                s3.delete_bucket(Bucket=bucket)
-            delete_owned_bucket_contents(s3, advanced_bucket)
-            if bucket_head_state(s3, advanced_bucket) == "exists":
-                s3.delete_bucket(Bucket=advanced_bucket)
-        except Exception as exc:
-            print(f"WARN cleanup failed for owned buckets {bucket}/{advanced_bucket}: {type(exc).__name__}: {exc}")
+        def cleanup(target):
+            delete_owned_bucket_contents(s3, target)
+            if bucket_head_state(s3, target) == "exists":
+                s3.delete_bucket(Bucket=target)
+            return bucket_head_state(s3, target)
+
+        cleanup_created_buckets(
+            ((bucket_created, bucket, "final_bucket_head_after_delete"),
+             (advanced_bucket_created, advanced_bucket, "final_advanced_bucket_head_after_delete")),
+            cleanup, evidence["cleanup"],
+        )
+        evidence_path.write_text(json.dumps(safe_json(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
         if not args.keep_tmp:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

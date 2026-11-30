@@ -131,6 +131,8 @@ pwsh -NoProfile -File scripts/start.ps1
 
 ## 开发
 
+在构建机上使用 `npm ci --include=dev --prefix frontend` 安装包含 TypeScript 和 Vite 的开发依赖。API 直接提供构建后的 `frontend/dist` 静态资源。独立 worker 可从 `backend/` 使用 `python -m console.jobs` 启动，也可在项目根目录使用 `python backend/run_worker.py`，两种入口使用相同的环境配置。
+
 依赖版本记录在 [backend/requirements-lock.txt](backend/requirements-lock.txt) 和 [frontend/package-lock.json](frontend/package-lock.json)。
 
 首次安装后，可将 API 运行在 `8000` 端口，配合前端开发服务器：
@@ -158,6 +160,14 @@ node scripts/verify_frontend_review_regressions.cjs
 前端回归脚本需要已构建的 `frontend/dist` 和 Chrome 或 Edge，使用本地全模拟服务。真实集成脚本有实际副作用，运行前先阅读脚本并确认目标范围。
 
 [GitHub Actions CI](https://github.com/AsaZhou923/seaweedfs-console/actions/workflows/ci.yml) 在 main 推送、PR 和手动触发时执行。Ubuntu 24.04 与 Windows 2025 运行后端、依赖兼容、打包、前端构建、双语/SSR 和模拟 Chrome 回归；Windows 额外验证 PowerShell 启停脚本。Python 3.12 与 Node.js 24 使用已提交的依赖文件，Python 检查保留七天 JUnit 报告。CI 不接入真实 SeaweedFS 或读取服务器凭据，真实联调保留为单独显式执行的检查。
+
+### 配置集成测试环境
+
+请提供本次测试实例的凭据注册表和获准端点。管理集成脚本接收 `--secrets-file`、`--admin-url` 和 `--s3-endpoint`。只读管理检查还需用 `--sample-bucket` 指定已有样例桶，可通过 `--sample-prefix` 指定前缀。独立 S3 冒烟测试使用 `--endpoint`。各脚本的 `--help` 列出完整参数。
+
+可直接使用已有后端注册表，或用 `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>` 转换已获准的本地凭据导出文件。也可通过 `--source -` 从标准输入读取。若导出中有多组身份，用 `--identity` 选择身份；如需写入导出的 Admin 凭据，用 `--admin-url` 指定其获准地址。原生端点授权可选。默认输出为 `output/server-secrets.json`，导出文件与注册表均需私密保存。
+
+`ui_fixture.py` 接收新的 `--data-dir`、`--secrets-file` 和 `--s3-secret-ref`，会创建样例桶与私有 fixture 记录。将该记录传给 `seed_management_preview.py --fixture-file <record> --admin-secret-ref <ref>` 可添加只读管理连接。独立 S3 Tables 测试实例的 `s3tables_test_instance.py start` 要求明确指定 `--ssh-host`；状态检查和清理使用实例记录中的主机。
 
 ### 使用本机 e2e 项目进行真实浏览器测试
 

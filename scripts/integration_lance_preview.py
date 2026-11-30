@@ -53,8 +53,8 @@ def main(argv: Sequence[str]) -> int:
     namespace = "qa"
     table_name = "events"
     secrets_file = Path(args.secrets_file).resolve()
-    admin_secret = load_secret(secrets_file, args.admin_secret_ref)
-    s3_secret = load_secret(secrets_file, args.s3_secret_ref)
+    admin_secret = load_secret(secrets_file, args.admin_secret_ref, args.admin_url, kind="admin")
+    s3_secret = load_secret(secrets_file, args.s3_secret_ref, args.s3_endpoint)
     secret_values = raw_secret_values(admin_secret, s3_secret)
     tmp_dir = Path(tempfile.mkdtemp(prefix="swc-lance-preview-"))
     evidence_path = ROOT / "output" / f"lance-preview-{bucket}.json"

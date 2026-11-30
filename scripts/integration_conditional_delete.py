@@ -21,6 +21,9 @@ from typing import Any, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.integration_config import load_bound_secret, validate_bound_endpoint
 
 from fastapi.testclient import TestClient
 
@@ -31,9 +34,9 @@ from console.main import create_app
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run real S3 conditional-delete integration smoke.")
-    parser.add_argument("--admin-url", default="http://10.34.158.137:23646")
-    parser.add_argument("--s3-endpoint", default="http://10.34.158.137:8333")
-    parser.add_argument("--secrets-file", default=str(ROOT / "output" / "server-secrets.json"))
+    parser.add_argument("--admin-url", required=True)
+    parser.add_argument("--s3-endpoint", required=True)
+    parser.add_argument("--secrets-file", required=True)
     parser.add_argument("--admin-secret-ref", default="server-admin")
     parser.add_argument("--s3-secret-ref", default="server-test")
     parser.add_argument("--bucket-prefix", default="swc-management-conditionaldelete")
@@ -41,12 +44,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_secret(path: Path, ref: str) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    registry = raw.get("secrets", raw) if isinstance(raw, dict) else {}
-    if ref not in registry or not isinstance(registry[ref], dict):
-        raise AssertionError(f"secret_ref {ref!r} is missing from registry")
-    return dict(registry[ref])
+def load_secret(path: Path, ref: str, endpoint: str, *, kind: str = "s3") -> dict[str, Any]:
+    return load_bound_secret(path, ref, endpoint, kind=kind)
 
 
 def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
@@ -62,6 +61,7 @@ def s3_secret_kwargs(secret: dict[str, Any]) -> dict[str, str]:
 
 
 def s3_client(endpoint: str, secret: dict[str, Any]):
+    validate_bound_endpoint(endpoint, secret)
     import boto3
     from botocore.config import Config
 
@@ -230,8 +230,8 @@ def run(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     bucket = f"{args.bucket_prefix}-{secrets.token_hex(5)}".lower()
     secrets_file = Path(args.secrets_file).resolve()
-    admin_secret = load_secret(secrets_file, args.admin_secret_ref)
-    s3_secret = load_secret(secrets_file, args.s3_secret_ref)
+    admin_secret = load_secret(secrets_file, args.admin_secret_ref, args.admin_url, kind="admin")
+    s3_secret = load_secret(secrets_file, args.s3_secret_ref, args.s3_endpoint)
     secret_values = raw_secret_values(admin_secret, s3_secret)
     s3 = s3_client(args.s3_endpoint, s3_secret)
     tmp_dir = Path(tempfile.mkdtemp(prefix="swc-conditional-delete-"))
@@ -245,8 +245,10 @@ def run(argv: Sequence[str]) -> int:
         "steps": [],
         "cleanup": {},
     }
+    bucket_created = False
     try:
         s3.create_bucket(Bucket=bucket)
+        bucket_created = True
         settings = Settings(
             data_dir=tmp_dir,
             database_path=tmp_dir / "console.db",
@@ -416,9 +418,14 @@ def run(argv: Sequence[str]) -> int:
         return 1
     finally:
         try:
-            evidence["cleanup"]["bucket_head_after_delete"] = cleanup_bucket(s3, bucket)
+            if bucket_created:
+                evidence["cleanup"]["bucket_head_after_delete"] = cleanup_bucket(s3, bucket)
+            else:
+                evidence["cleanup"]["bucket"] = "skipped_creation_unconfirmed"
             evidence_path.write_text(json.dumps(safe_json(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as cleanup_exc:
+            evidence["cleanup"]["error_type"] = type(cleanup_exc).__name__
+            evidence_path.write_text(json.dumps(safe_json(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"WARN cleanup failed for owned bucket {bucket}: {type(cleanup_exc).__name__}: {cleanup_exc}")
         if not args.keep_tmp:
             shutil.rmtree(tmp_dir, ignore_errors=True)

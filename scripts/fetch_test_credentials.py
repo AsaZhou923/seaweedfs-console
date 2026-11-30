@@ -1,51 +1,108 @@
-"""Fetch a server-side registry through existing SSH without displaying secrets."""
+"""Convert an operator-supplied credential export into a private test registry."""
+
+import argparse
 import json
-import getpass
 import os
 from pathlib import Path
-import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from console.management import _normalize_endpoint
+from console.management_grpc import _is_loopback_target, _validate_target
+from console.security import AppError
+from console.signing_keys import _restrict_file
 
 
-def main():
-    raw = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "10.34.158.137",
-                          "cat /home/optiplex/apps/seaweedfs/credentials.json"],
-                         capture_output=True, check=True).stdout
-    credentials = json.loads(raw)
-    # SeaweedFS S3 credential JSON uses identities[].credentials[].
-    if isinstance(credentials, dict) and "identities" in credentials:
-        entries = credentials["identities"]
-        identity = next((item for item in entries if "Admin" in item.get("actions", [])), entries[0])
-        entry = identity["credentials"][0]
-        access = entry.get("accessKey")
-        secret = entry.get("secretKey")
-    elif isinstance(credentials, dict) and "s3_access_key_id" in credentials:
-        access = credentials["s3_access_key_id"]
-        secret = credentials["s3_secret_access_key"]
+def endpoint(value):
+    try:
+        _normalize_endpoint(value)
+    except (AppError, ValueError):
+        raise argparse.ArgumentTypeError("expected a credential-free HTTP(S) endpoint") from None
+    return value.strip().rstrip("/")
+
+
+def build_registry(source, args):
+    if not isinstance(source, dict):
+        raise ValueError("Expected a credential export object.")
+    if "identities" in source:
+        identities = source["identities"]
+        if not isinstance(identities, list):
+            raise ValueError("Expected an identities list.")
+        if args.identity is not None:
+            identities = [item for item in identities if isinstance(item, dict) and item.get("name") == args.identity]
+        if len(identities) != 1 or not isinstance(identities[0], dict):
+            raise ValueError("Select one exported S3 identity with --identity.")
+        pairs = identities[0].get("credentials")
+        if not isinstance(pairs, list) or not pairs or not isinstance(pairs[0], dict):
+            raise ValueError("Missing credentials for selected identity.")
+        access, secret = pairs[0].get("accessKey"), pairs[0].get("secretKey")
     else:
-        raise RuntimeError("Unexpected server credential registry structure")
-    if not access or not secret:
-        raise RuntimeError("Incomplete server test credentials")
-    path = Path(__file__).resolve().parents[1] / "output" / "server-secrets.json"
-    path.parent.mkdir(exist_ok=True)
+        if args.identity is not None:
+            raise ValueError("--identity requires an identities export.")
+        access, secret = source.get("s3_access_key_id"), source.get("s3_secret_access_key")
+    if not all(isinstance(value, str) and value for value in (access, secret)):
+        raise ValueError("Incomplete exported S3 credentials.")
     registry = {"server-test": {"access_key_id": access, "secret_access_key": secret,
-                                "allowed_endpoint_url": "http://10.34.158.137:8333"}}
-    if credentials.get("admin_user") and credentials.get("admin_password"):
-        registry["server-admin"] = {"kind": "seaweed_admin", "username": credentials["admin_user"],
-                                     "password": credentials["admin_password"],
-                                     "allowed_endpoint_url": "http://10.34.158.137:23646",
-                                     "allowed_endpoints": {"filer": "http://127.0.0.1:28888",
-                                                           "master": "http://127.0.0.1:29333",
-                                                           "volume": "http://127.0.0.1:29340",
-                                                           "s3": "http://10.34.158.137:8333"},
-                                     "allowed_grpc_endpoints": {"filer": {"target": "127.0.0.1:31888", "transport": "plaintext"}}}
-    path.write_text(json.dumps(registry), encoding="utf-8")
-    if os.name == "nt":
-        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r",
-                        getpass.getuser() + ":(F)", "*S-1-5-18:(F)"],
-                       capture_output=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    else:
-        path.chmod(0o600)
-    print("Server test registry saved (credentials redacted).")
+                                "allowed_endpoint_url": args.s3_endpoint}}
+    native = {role: getattr(args, role + "_url") for role in ("filer", "master", "volume") if getattr(args, role + "_url")}
+    if args.admin_url:
+        user, password = source.get("admin_user"), source.get("admin_password")
+        if not all(isinstance(value, str) and value for value in (user, password)):
+            raise ValueError("The export must contain Admin credentials for --admin-url.")
+        admin = {"kind": "seaweed_admin", "username": user, "password": password,
+                 "allowed_endpoint_url": args.admin_url, "allowed_endpoints": {"s3": args.s3_endpoint, **native}}
+        if args.filer_grpc_target:
+            target = _validate_target(args.filer_grpc_target)
+            if not _is_loopback_target(target):
+                raise ValueError("The plaintext Filer gRPC tunnel must use a loopback address.")
+            admin["allowed_grpc_endpoints"] = {"filer": {"target": target, "transport": "plaintext"}}
+        registry["server-admin"] = admin
+    elif native or args.filer_grpc_target:
+        raise ValueError("Native endpoint approvals require --admin-url.")
+    return registry
+
+
+def write_registry(path, registry):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".test-registry-", suffix=".key", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            _restrict_file(Path(temporary))
+            json.dump(registry, output, indent=2)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", required=True, help="Approved local JSON export, or - for standard input")
+    parser.add_argument("--identity", help="S3 identity name when the export contains several identities")
+    parser.add_argument("--output", type=Path, default=ROOT / "output" / "server-secrets.json")
+    parser.add_argument("--s3-endpoint", type=endpoint, required=True)
+    parser.add_argument("--admin-url", type=endpoint, help="Include an Admin credential bound to this URL")
+    for role in ("filer", "master", "volume"):
+        parser.add_argument(f"--{role}-url", type=endpoint)
+    parser.add_argument("--filer-grpc-target", help="Approved loopback host:port for a plaintext Filer tunnel")
+    args = parser.parse_args(argv)
+    if any(args.output.resolve().is_relative_to(ROOT / folder) for folder in ("backend", "frontend", "scripts", "docs")):
+        parser.error("Write the private registry outside packaged source directories.")
+    try:
+        if args.source == "-":
+            source = json.load(sys.stdin)
+        else:
+            path = Path(args.source)
+            if path.resolve() == args.output.resolve():
+                parser.error("Use different paths for the export and the output registry.")
+            source = json.loads(path.read_text(encoding="utf-8-sig"))
+        registry = build_registry(source, args)
+        write_registry(args.output, registry)
+    except (ValueError, OSError, AppError) as exc:
+        parser.exit(1, f"Could not prepare test registry: {exc}\n")
+    print("Test registry written.")
 
 
 if __name__ == "__main__":

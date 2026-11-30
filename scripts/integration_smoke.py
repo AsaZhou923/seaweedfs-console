@@ -13,6 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.integration_config import load_bound_secret, validate_bound_endpoint
 
 RAW_KEYS = (
     "raw/normal.jpg",
@@ -38,8 +43,8 @@ class SmokeConfig:
 
 def parse_args(argv: Sequence[str]) -> SmokeConfig:
     parser = argparse.ArgumentParser(description="Run an isolated SeaweedFS Console integration smoke test.")
-    parser.add_argument("--endpoint", required=True, help="SeaweedFS S3 endpoint, for example http://10.34.158.137:8333")
-    parser.add_argument("--secrets-file", default="output/server-secrets.json", help="Local secret registry JSON.")
+    parser.add_argument("--endpoint", required=True, help="Explicit approved SeaweedFS S3 endpoint.")
+    parser.add_argument("--secrets-file", required=True, help="Local secret registry JSON.")
     parser.add_argument("--secret-ref", default="server-test", help="Secret registry key to use for the test connection.")
     parser.add_argument("--bucket-prefix", default="swc-integration", help="Dedicated temporary bucket prefix.")
     parser.add_argument("--writable-scope", action="store_true", help="Required to create and delete the dedicated bucket.")
@@ -61,21 +66,15 @@ def _safe_bucket_name(prefix: str) -> str:
     return f"{prefix}-{secrets.token_hex(5)}".lower()
 
 
-def _load_secret(path: Path, ref: str) -> dict[str, str | None]:
-    with path.open("r", encoding="utf-8") as fh:
-        raw = json.load(fh)
-    registry = raw.get("secrets", raw) if isinstance(raw, dict) else {}
-    if not isinstance(registry, dict) or ref not in registry:
-        raise AssertionError(f"secret_ref {ref!r} is missing from registry")
-    entry = registry[ref]
-    if not isinstance(entry, dict):
-        raise AssertionError(f"secret_ref {ref!r} must be a JSON object")
+def _load_secret(path: Path, ref: str, endpoint: str) -> dict[str, str | None]:
+    entry = load_bound_secret(path, ref, endpoint)
     access = entry.get("access_key_id") or entry.get("aws_access_key_id") or entry.get("access_key")
     secret = entry.get("secret_access_key") or entry.get("aws_secret_access_key") or entry.get("secret_key")
     token = entry.get("session_token") or entry.get("aws_session_token")
     if not access or not secret:
         raise AssertionError(f"secret_ref {ref!r} is missing required S3 credential fields")
-    return {"aws_access_key_id": access, "aws_secret_access_key": secret, "aws_session_token": token}
+    return {"aws_access_key_id": access, "aws_secret_access_key": secret, "aws_session_token": token,
+            "allowed_endpoint_url": entry["allowed_endpoint_url"]}
 
 
 def _make_fixture_bytes() -> dict[str, tuple[bytes, str]]:
@@ -102,6 +101,7 @@ def _make_fixture_bytes() -> dict[str, tuple[bytes, str]]:
 
 
 def _s3_client(endpoint: str, secret: dict[str, str | None]):
+    validate_bound_endpoint(endpoint, secret)
     import boto3
     from botocore.config import Config
 
@@ -110,12 +110,12 @@ def _s3_client(endpoint: str, secret: dict[str, str | None]):
         endpoint_url=endpoint,
         region_name="us-east-1",
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
-        **{key: value for key, value in secret.items() if value},
+        **{key: secret[key] for key in ("aws_access_key_id", "aws_secret_access_key", "aws_session_token") if secret.get(key)},
     )
 
 
 def _s3_object_identity(endpoint: str, secrets_file: Path, secret_ref: str, bucket: str, key: str) -> dict[str, Any]:
-    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref))
+    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref, endpoint))
     head = s3.head_object(Bucket=bucket, Key=key)
     body = s3.get_object(Bucket=bucket, Key=key)["Body"]
     try:
@@ -130,7 +130,7 @@ def _s3_object_identity(endpoint: str, secrets_file: Path, secret_ref: str, buck
 
 
 def _s3_object_payload(endpoint: str, secrets_file: Path, secret_ref: str, bucket: str, key: str) -> dict[str, Any]:
-    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref))
+    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref, endpoint))
     head = s3.head_object(Bucket=bucket, Key=key)
     body = s3.get_object(Bucket=bucket, Key=key)["Body"]
     try:
@@ -146,7 +146,7 @@ def _s3_object_payload(endpoint: str, secrets_file: Path, secret_ref: str, bucke
 
 
 def _s3_put_payload(endpoint: str, secrets_file: Path, secret_ref: str, bucket: str, key: str, payload: dict[str, Any]) -> None:
-    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref))
+    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref, endpoint))
     s3.put_object(
         Bucket=bucket,
         Key=key,
@@ -157,7 +157,7 @@ def _s3_put_payload(endpoint: str, secrets_file: Path, secret_ref: str, bucket: 
 
 
 def _s3_head(endpoint: str, secrets_file: Path, secret_ref: str, bucket: str, key: str) -> dict[str, Any]:
-    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref))
+    s3 = _s3_client(endpoint, _load_secret(secrets_file, secret_ref, endpoint))
     return s3.head_object(Bucket=bucket, Key=key)
 
 
@@ -679,7 +679,7 @@ def _run_app_flow(config: SmokeConfig, bucket: str, tmp_dir: Path) -> None:
     restored = _assert_ok(_post(client, f"/api/v1/scopes/{scope['id']}/owned-objects/{variant['id']}/restore", csrf), "owned trash restore")
     if restored.get("status") != "restored":
         raise AssertionError(f"owned trash restore failed: {restored}")
-    s3_for_health = _s3_client(config.endpoint, _load_secret(config.secrets_file, config.secret_ref))
+    s3_for_health = _s3_client(config.endpoint, _load_secret(config.secrets_file, config.secret_ref, config.endpoint))
 
     def health_check_for(variant_id: str) -> dict[str, Any]:
         health = _assert_ok(client.get(f"/api/v1/scopes/{scope['id']}/derived-variants/health"), "derived health")
@@ -896,12 +896,12 @@ def run(config: SmokeConfig) -> int:
     if not config.secrets_file.is_file():
         print(f"FAIL secrets file missing: {config.secrets_file}")
         return 1
+    secret = _load_secret(config.secrets_file, config.secret_ref, config.endpoint)
     bucket = _safe_bucket_name(config.bucket_prefix)
     tmp_dir = Path(tempfile.mkdtemp(prefix="swc-smoke-"))
     manifest_path: Path | None = None
     created_bucket = False
     try:
-        secret = _load_secret(config.secrets_file, config.secret_ref)
         print(
             "secret_ref="
             f"{config.secret_ref} fields_present={{'access_key_id': True, 'secret_access_key': True, "
@@ -958,7 +958,7 @@ def run(config: SmokeConfig) -> int:
     finally:
         if created_bucket and config.cleanup:
             try:
-                s3 = _s3_client(config.endpoint, _load_secret(config.secrets_file, config.secret_ref))
+                s3 = _s3_client(config.endpoint, _load_secret(config.secrets_file, config.secret_ref, config.endpoint))
                 _delete_all_bucket_versions(s3, bucket)
                 s3.delete_bucket(Bucket=bucket)
             except Exception as exc:

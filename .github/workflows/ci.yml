@@ -52,9 +52,9 @@ jobs:
       - name: Test Windows startup and packaging
         if: runner.os == 'Windows'
         run: python -m pytest tests/scripts -q -p no:cacheprovider -o addopts= --junitxml=test-results/scripts.xml
-      - name: Test packaging and browser runner lifecycle
+      - name: Test portable scripts
         if: runner.os == 'Linux'
-        run: python -m pytest tests/scripts/test_package_scripts.py tests/scripts/test_browser_regression_runner.py -q -p no:cacheprovider -o addopts= --junitxml=test-results/scripts.xml
+        run: python -m pytest tests/scripts --ignore=tests/scripts/test_start_scripts.py -q -p no:cacheprovider -o addopts= --junitxml=test-results/scripts.xml
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -84,7 +84,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked frontend dependencies
-        run: npm ci --prefix frontend
+        run: npm ci --include=dev --prefix frontend
       - name: Build frontend
         run: npm run build --prefix frontend
       - name: Check bilingual UI and server rendering
