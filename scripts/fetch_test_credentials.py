@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -65,14 +66,23 @@ def build_registry(source, args):
     return registry
 
 
-def write_registry(path, registry):
+def write_registry(path, registry, *, replace):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".test-registry-", suffix=".key", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            _restrict_file(Path(temporary))
+            try:
+                _restrict_file(Path(temporary))
+            except (subprocess.SubprocessError, IndexError) as exc:
+                raise OSError("Could not restrict access to the private registry.") from exc
             json.dump(registry, output, indent=2)
-        os.replace(temporary, path)
+        if replace:
+            os.replace(temporary, path)
+        else:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise FileExistsError("Registry already exists. Use --force to replace it.") from None
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -82,6 +92,7 @@ def main(argv=None):
     parser.add_argument("--source", required=True, help="Approved local JSON export, or - for standard input")
     parser.add_argument("--identity", help="S3 identity name when the export contains several identities")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "server-secrets.json")
+    parser.add_argument("--force", action="store_true", help="Replace an existing output registry")
     parser.add_argument("--s3-endpoint", type=endpoint, required=True)
     parser.add_argument("--admin-url", type=endpoint, help="Include an Admin credential bound to this URL")
     for role in ("filer", "master", "volume"):
@@ -92,14 +103,14 @@ def main(argv=None):
         parser.error("Write the private registry outside packaged source directories.")
     try:
         if args.source == "-":
-            source = json.load(sys.stdin)
+            source = json.loads(sys.stdin.read().removeprefix("\ufeff"))
         else:
             path = Path(args.source)
             if path.resolve() == args.output.resolve():
                 parser.error("Use different paths for the export and the output registry.")
             source = json.loads(path.read_text(encoding="utf-8-sig"))
         registry = build_registry(source, args)
-        write_registry(args.output, registry)
+        write_registry(args.output, registry, replace=args.force)
     except (ValueError, OSError, AppError) as exc:
         parser.exit(1, f"Could not prepare test registry: {exc}\n")
     print("Test registry written.")

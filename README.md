@@ -165,7 +165,7 @@ The frontend regression script requires a built `frontend/dist` and Chrome or Ed
 
 Supply the registry and the endpoints approved for the test instance. Management integration scripts take `--secrets-file`, `--admin-url` and `--s3-endpoint`. The read-only management smoke also takes `--sample-bucket` and an optional `--sample-prefix` for an existing fixture. The standalone S3 smoke uses `--endpoint`. Run a script with `--help` to see its options.
 
-Use your existing backend registry, or convert an approved local credential export with `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>`. The converter also accepts `--source -` for standard input. Specify `--identity` for a multi-identity export and `--admin-url` to include exported Admin credentials. Native endpoint approvals are optional. The default output is `output/server-secrets.json`. Keep the export and registry private.
+Use your existing backend registry, or convert an approved local credential export with `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>`. The converter also accepts `--source -` for standard input. Specify `--identity` for a multi-identity export and `--admin-url` to include exported Admin credentials. The generated references are `server-test` for S3 and `server-admin` for Admin. Native endpoint approvals are optional. The default output is `output/server-secrets.json`. Use `--force` to replace an existing output registry. Keep the export and registry private.
 
 `ui_fixture.py` takes a fresh `--data-dir`, `--secrets-file` and `--s3-secret-ref`; it creates a sample bucket and a private fixture record. Pass that record to `seed_management_preview.py --fixture-file <record> --admin-secret-ref <ref>` to add the read-only connection. For a standalone S3 Tables test instance, `s3tables_test_instance.py start` requires `--ssh-host`. Status and cleanup use the host in the saved instance record.
 
@@ -195,6 +195,8 @@ Build the frontend before creating a source-and-static bundle. Choose a fresh de
 ```
 
 Package verification checks the archive, manifest, required files, relative documentation links, and credential values from the supplied and discovered registries. A build alone does not prove that credential bytes are absent.
+
+If you used a UI fixture, pass its private record as an additional `--registry` to scan for the generated Console password. For example, add `--registry output/my-ui-run/ui-fixture.json` for a fixture created with `--data-dir output/my-ui-run`.
 
 ## Backup and recovery
 

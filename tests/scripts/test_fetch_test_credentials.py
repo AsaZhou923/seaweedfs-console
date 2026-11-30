@@ -1,6 +1,7 @@
 from io import StringIO
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_select_identity_from_stdin_and_preserve_existing_output_on_failure(tmp_
     ]})
     destination = tmp_path / "registry.json"
     args = ["--source", "-", "--s3-endpoint", "https://s3.example.test", "--output", str(destination)]
-    monkeypatch.setattr(importer.sys, "stdin", StringIO(content))
+    monkeypatch.setattr(importer.sys, "stdin", StringIO("\ufeff" + content))
     importer.main([*args, "--identity", "b"])
     before = destination.read_bytes()
     assert json.loads(before) == {"server-test": {
@@ -47,3 +48,28 @@ def test_select_identity_from_stdin_and_preserve_existing_output_on_failure(tmp_
     with pytest.raises(SystemExit):
         importer.main(args)
     assert destination.read_bytes() == before
+    monkeypatch.setattr(importer.sys, "stdin", StringIO(content))
+    with pytest.raises(SystemExit):
+        importer.main([*args, "--identity", "a"])
+    assert destination.read_bytes() == before
+    monkeypatch.setattr(importer.sys, "stdin", StringIO(content))
+    importer.main([*args, "--identity", "a", "--force"])
+    assert json.loads(destination.read_bytes())["server-test"]["access_key_id"] == "a"
+
+
+def test_acl_failure_keeps_previous_registry(tmp_path, monkeypatch, capsys):
+    def deny_acl(_path):
+        raise subprocess.CalledProcessError(1, "icacls")
+
+    monkeypatch.setattr(importer, "_restrict_file", deny_acl)
+    monkeypatch.setattr(importer.sys, "stdin", StringIO(json.dumps({
+        "s3_access_key_id": "fixture-id", "s3_secret_access_key": "fixture-secret",
+    })))
+    destination = tmp_path / "registry.json"
+    destination.write_bytes(b"previous")
+    with pytest.raises(SystemExit):
+        importer.main(["--source", "-", "--s3-endpoint", "https://s3.example.test",
+                       "--output", str(destination), "--force"])
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]
+    assert "Could not restrict access" in capsys.readouterr().err

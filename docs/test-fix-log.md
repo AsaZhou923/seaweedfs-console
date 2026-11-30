@@ -52,7 +52,7 @@ R02 复查遗漏已补充修复：完整正文/回执 pending、异常与不完�
 命令：
 
 ```powershell
-rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint "$env:SWC_S3_ENDPOINT" --secrets-file output/server-secrets.json --writable-scope --cleanup
+rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint "<redacted S3 endpoint>" --secrets-file output/server-secrets.json --writable-scope --cleanup
 ```
 
 结果：
@@ -257,7 +257,7 @@ rtk proxy .venv/Scripts/python.exe scripts/integration_smoke.py --endpoint "$env
 - 后端全量测试：`.\.venv\Scripts\python -m pytest backend/tests -q` → 98 passed。
 - 前端构建：`npm run build --prefix frontend` → 通过，产物 `index-ChXljViH.css` / `index-DGqrFlgm.js`。
 - 真实 OptiPlex SeaweedFS 4.48 smoke：
-  - 命令：`.\.venv\Scripts\python scripts/integration_smoke.py --endpoint "$env:SWC_S3_ENDPOINT" --secrets-file output/server-secrets.json --secret-ref server-test --bucket-prefix swc-integration --writable-scope --cleanup`
+  - 命令：`.\.venv\Scripts\python scripts/integration_smoke.py --endpoint "<redacted S3 endpoint>" --secrets-file output/server-secrets.json --secret-ref server-test --bucket-prefix swc-integration --writable-scope --cleanup`
   - 输出：`BASIC_PASS bucket=swc-integration-cbfa93c432 objects=7 duplicate_groups=2`
   - 输出：`ENHANCED_PASS derived=variant_7ecbbc901378e5f8987b4f261460b7ba multipart=upload_ebd83ac9b4fa4018b6fdfe43f5969ee7 snapshot=capacity_dd194c706f304386beed571dc7de565e`
   - 输出：`PASS bucket=swc-integration-cbfa93c432`

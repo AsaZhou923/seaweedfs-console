@@ -165,7 +165,7 @@ node scripts/verify_frontend_review_regressions.cjs
 
 请提供本次测试实例的凭据注册表和获准端点。管理集成脚本接收 `--secrets-file`、`--admin-url` 和 `--s3-endpoint`。只读管理检查还需用 `--sample-bucket` 指定已有样例桶，可通过 `--sample-prefix` 指定前缀。独立 S3 冒烟测试使用 `--endpoint`。各脚本的 `--help` 列出完整参数。
 
-可直接使用已有后端注册表，或用 `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>` 转换已获准的本地凭据导出文件。也可通过 `--source -` 从标准输入读取。若导出中有多组身份，用 `--identity` 选择身份；如需写入导出的 Admin 凭据，用 `--admin-url` 指定其获准地址。原生端点授权可选。默认输出为 `output/server-secrets.json`，导出文件与注册表均需私密保存。
+可直接使用已有后端注册表，或用 `scripts/fetch_test_credentials.py --source <export.json> --s3-endpoint <approved-url>` 转换已获准的本地凭据导出文件。也可通过 `--source -` 从标准输入读取。若导出中有多组身份，用 `--identity` 选择身份；如需写入导出的 Admin 凭据，用 `--admin-url` 指定其获准地址。生成的 S3 与 Admin 凭据引用分别为 `server-test` 和 `server-admin`。原生端点授权可选。默认输出为 `output/server-secrets.json`，替换已有注册表需指定 `--force`。导出文件与注册表均需私密保存。
 
 `ui_fixture.py` 接收新的 `--data-dir`、`--secrets-file` 和 `--s3-secret-ref`，会创建样例桶与私有 fixture 记录。将该记录传给 `seed_management_preview.py --fixture-file <record> --admin-secret-ref <ref>` 可添加只读管理连接。独立 S3 Tables 测试实例的 `s3tables_test_instance.py start` 要求明确指定 `--ssh-host`；状态检查和清理使用实例记录中的主机。
 
@@ -195,6 +195,8 @@ rtk proxy .venv\Scripts\python.exe scripts/e2e_live_fixture.py serve --directory
 ```
 
 验证器检查压缩包、manifest、必需文件、文档相对链接，并扫描显式传入及自动发现的 registry 凭据值。仅构建成功不能证明包内没有凭据字节。
+
+使用过 UI fixture 时，请额外用一个 `--registry` 传入其私有记录，以扫描生成的 Console 密码。例如，使用 `--data-dir output/my-ui-run` 创建的 fixture 应加上 `--registry output/my-ui-run/ui-fixture.json`。
 
 ## 备份与恢复
 
