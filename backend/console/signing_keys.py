@@ -2,6 +2,7 @@
 
 import csv
 import ctypes
+import locale
 import os
 from pathlib import Path
 import secrets
@@ -13,7 +14,7 @@ def _restrict_file(path: Path) -> None:
     if os.name != "nt":
         path.chmod(0o600)
         return
-    options = {"capture_output": True, "text": True, "check": True,
+    options = {"capture_output": True, "check": True,
                "creationflags": subprocess.CREATE_NO_WINDOW}
     system_directory = ctypes.create_unicode_buffer(32768)
     length = ctypes.windll.kernel32.GetSystemDirectoryW(system_directory, len(system_directory))
@@ -21,7 +22,8 @@ def _restrict_file(path: Path) -> None:
         raise OSError("Cannot locate the Windows system directory")
     system_directory = Path(system_directory.value)
     identity = subprocess.run([str(system_directory / "whoami.exe"), "/user", "/fo", "csv", "/nh"], **options)
-    sid = next(csv.reader(identity.stdout.splitlines()))[1]
+    identity_text = identity.stdout.decode(locale.getencoding(), errors="replace")
+    sid = next(csv.reader(identity_text.splitlines()))[1]
     subprocess.run([str(system_directory / "icacls.exe"), str(path), "/inheritance:r", "/grant:r", f"*{sid}:F", "*S-1-5-18:F"], **options)
 
 
