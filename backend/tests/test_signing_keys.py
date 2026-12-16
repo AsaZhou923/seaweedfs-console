@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -51,7 +52,7 @@ def test_windows_acl_uses_system_executables(tmp_path, monkeypatch):
 
     def run(command, **_options):
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0, '"user","S-1-5-21-123"\n')
+        return subprocess.CompletedProcess(command, 0, b'"user","S-1-5-21-123"\n')
 
     monkeypatch.setattr(signing_keys.subprocess, "run", run)
     signing_keys._restrict_file(tmp_path / "candidate.key")
@@ -59,6 +60,39 @@ def test_windows_acl_uses_system_executables(tmp_path, monkeypatch):
     assert [path.name for path in executables] == ["whoami.exe", "icacls.exe"]
     assert all(path.is_absolute() and path.is_file() for path in executables)
     assert executables[0].parent == executables[1].parent
+
+
+def test_windows_acl_accepts_localized_system_output(tmp_path, monkeypatch):
+    localized = '"丂","S-1-5-21-1234"\r\n'.encode("gbk")
+    calls = []
+    real_run = subprocess.run
+
+    def run(command, **options):
+        calls.append((command, options))
+        stdout = localized if command[0].endswith("whoami.exe") else b"processed\r\n"
+        script = f"import sys; sys.stdout.buffer.write(bytes.fromhex('{stdout.hex()}'))"
+        forwarded = {key: value for key, value in options.items() if key != "creationflags"}
+        return real_run([sys.executable, "-c", script], **forwarded)
+
+    class Kernel32:
+        @staticmethod
+        def GetSystemDirectoryW(buffer, _length):
+            buffer.value = "C:\\Windows\\System32"
+            return len(buffer.value)
+
+    monkeypatch.setattr(signing_keys, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(signing_keys.ctypes, "windll", types.SimpleNamespace(kernel32=Kernel32()), raising=False)
+    monkeypatch.setattr(signing_keys.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(signing_keys.subprocess, "run", run)
+    target = tmp_path / "candidate.key"
+    target.write_bytes(b"0" * 64)
+    signing_keys._restrict_file(target)
+    assert len(calls) == 2
+    assert calls[0][0][0].endswith("whoami.exe")
+    assert calls[1][0][0].endswith("icacls.exe")
+    assert calls[1][0][1:] == [str(target), "/inheritance:r", "/grant:r", "*S-1-5-21-1234:F", "*S-1-5-18:F"]
+    assert not any(options.get("text") or options.get("encoding") or options.get("universal_newlines")
+                   for _, options in calls)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows system utility lookup")
