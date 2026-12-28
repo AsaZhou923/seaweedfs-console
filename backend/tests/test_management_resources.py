@@ -78,7 +78,8 @@ class FakeAdmin:
             self.responses["/api/users/alice"]["access_keys"].append({"access_key": "new-public", "status": "Active"})
             return {"access_key": "new-public", "secret_key": "new-secret"}
         if path == "/api/users/alice/policies" and method == "PUT":
-            self.responses[path] = {"policies": list((json_body or {}).get("actions", []))}
+            # SeaweedFS 4.48 serializes an empty Go slice as null.
+            self.responses[path] = {"policies": list((json_body or {}).get("actions", [])) or None}
             return {"message": "User policies updated successfully"}
         if path == "/api/groups/team/status" and method == "PUT":
             enabled = (json_body or {}).get("enabled")
@@ -613,7 +614,28 @@ def test_user_policies_use_official_readback_shape_and_allow_empty_clear(api):
     assert clear.status_code == 200, clear.text
     assert clear.json()["status"] == "confirmed"
     assert operations[-1]["payload"] == {"actions": []}
-    assert admin.responses["/api/users/alice/policies"] == {"policies": []}
+    assert clear.json()["result"]["confirmed"] is True
+    assert admin.responses["/api/users/alice/policies"] == {"policies": None}
+
+
+@pytest.mark.parametrize(
+    ("actions", "readback", "confirmed"),
+    [
+        ([], {"policies": None}, True),
+        ([], {"Policies": None}, True),
+        ([], {"policies": []}, True),
+        ([], {"policies": ["Read"]}, False),
+        ([], {}, False),
+        ([], None, False),
+        ([], {"policies": ""}, False),
+        ([], {"policies": {}}, False),
+        ([], {"policies": False}, False),
+        (["Read"], {"policies": None}, False),
+        (["Read", "Write"], {"policies": ["Write", "Read"]}, True),
+    ],
+)
+def test_user_policy_readback_accepts_only_explicit_null_as_empty(actions, readback, confirmed):
+    assert management_resources._user_policies_match(actions)(None, readback, None) is confirmed
 
 
 def test_group_status_translates_client_status_to_official_enabled_field(api):

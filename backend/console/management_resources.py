@@ -622,6 +622,9 @@ def _user_policies_match(actions: list[str]) -> Callable[[Any, Any, Any], bool]:
             actual = after["Policies"]
         else:
             return False
+        # SeaweedFS 4.48 returns an explicit null for an empty policy list.
+        if actual is None:
+            actual = []
         return isinstance(actual, list) and sorted(actual) == expected
 
     return verify

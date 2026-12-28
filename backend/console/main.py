@@ -41,6 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    def error_response(request, code, message, status):
+        error = AppError(code, message, status)
+        return JSONResponse(error.to_response(getattr(request.state, "request_id", None)), status_code=status)
+
     @app.exception_handler(AppError)
     async def app_error(request, exc):
         headers = {"Retry-After": str(exc.detail["retry_after"])} if exc.code == "LOGIN_RATE_LIMITED" else None
@@ -48,19 +52,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(storage.StorageError)
     async def storage_error(request, exc):
-        return JSONResponse({"error": {"code": exc.code, "message": str(exc)}}, status_code=exc.status)
+        return error_response(request, exc.code, str(exc), exc.status)
 
     @app.exception_handler(enhancements.EnhancementError)
     async def enhancement_error(request, exc):
-        return JSONResponse({"error": {"code": exc.code, "message": str(exc)}}, status_code=getattr(exc, "status", 400))
+        return error_response(request, exc.code, str(exc), getattr(exc, "status", 400))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
-        return JSONResponse({"error": {"code": "INVALID_REQUEST", "message": "参数不符合接口约定"}}, status_code=422)
+        return error_response(request, "INVALID_REQUEST", "参数不符合接口约定", 422)
 
     @app.exception_handler(sqlite3.IntegrityError)
     async def conflict_error(request, exc):
-        return JSONResponse({"error": {"code": "RESOURCE_CONFLICT", "message": "资源重复或关联约束冲突"}}, status_code=409)
+        return error_response(request, "RESOURCE_CONFLICT", "资源重复或关联约束冲突", 409)
 
     @app.get("/health")
     def health():

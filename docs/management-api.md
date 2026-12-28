@@ -235,6 +235,10 @@ Admin OIDC、Enterprise 集中监控/管理审计、PITR 等不冒充 OSS 功能
 
 容量快照新未测字段保存null；旧快照raw值保留，以legacy_unknown/measurement在返回与阈值中屏蔽。无完整扫描的source、未测temporary/version、缺output_size的派生不能显示已测零值。真实超阈值加未知字段返回alerting并附unknown_fields；纯未测返回unknown。
 
+## Error responses
+
+Handled API errors, including storage, enhancement, request-validation, and resource-conflict failures, return `{"error": {"code", "message", "request_id", "field", "retryable", "detail"}}`. `request_id` matches the `X-Request-ID` response header. `field` is `null` and `detail` is `{}` when there is nothing specific to report, and `retryable: false` means that no retry guarantee was established.
+
 ## Browser handoff for buckets and Filer objects
 
 The SPA accepts `#objects?management=<id>&bucket=<bucket>` and an optional `key` parameter, encoded with `URLSearchParams`. Explicit handoffs resolve authorized project Scopes through the existing project/Scope APIs, matching `s3_connection_id`, bucket, and the literal prefix of a requested key. A missing matching Scope opens a contextual Settings handoff for explicit configuration.
