@@ -108,6 +108,18 @@ def test_initial_cookie_is_capped_when_absolute_ttl_is_shorter(auth):
     assert core.session_cookie_max_age(result) == 30
 
 
+@pytest.mark.parametrize(
+    ("elapsed", "max_age"),
+    [(0, 8), (0.006, 8), (7.0, 1), (7.59, 1), (7.999, 1), (8, 0), (8.5, 0)],
+)
+def test_cookie_never_expires_before_the_server_session(auth, elapsed, max_age):
+    settings, clock = auth
+    with db.connect(settings) as conn:
+        result = core.login(conn, replace(settings, session_absolute_ttl_seconds=8), "admin", "password")
+    clock["seconds"] = elapsed
+    assert core.session_cookie_max_age(result) == max_age
+
+
 def test_idle_expiry_is_enforced_while_absolute_lifetime_cookie_still_exists(auth):
     from console.main import create_app
 

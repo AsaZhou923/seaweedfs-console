@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from collections.abc import Iterable, Iterator
@@ -146,7 +147,8 @@ def session_cookie_max_age(session: dict[str, Any]) -> int:
     # The server enforces idle expiry. A single absolute-lifetime cookie avoids
     # late authenticated responses restoring an older token after login/logout.
     expiry = session["absolute_expires_at"]
-    return max(0, int((_session_datetime(expiry) - _session_datetime(utc_now())).total_seconds()))
+    # Round up so the browser never drops the cookie while the session is valid.
+    return max(0, math.ceil((_session_datetime(expiry) - _session_datetime(utc_now())).total_seconds()))
 
 
 def logout(conn: sqlite3.Connection, session_id: str) -> None:
